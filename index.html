@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>YiYi Studio 預約系統</title>
+    
+    <!-- 1. 錯誤偵測 (全域防護) -->
+    <script>
+        window.onerror = function(msg, url, line, col, error) {
+            // 忽略無關緊要的網路錯誤
+            if (msg.indexOf('Script error') > -1) return;
+            console.error("系統錯誤:", msg, line);
+            var root = document.getElementById('root');
+            // 如果畫面真的全白，顯示緊急救援訊息
+            if (root && root.innerHTML.trim() === "") {
+                root.innerHTML = '<div style="padding:20px;text-align:center;color:#666;margin-top:50px;"><h3>系統暫時無法顯示</h3><p>請點擊下方按鈕重置系統資料。</p><button onclick="localStorage.clear();window.location.reload();" style="padding:10px 20px;background:#D4B5B0;color:white;border:none;border-radius:5px;margin-top:10px;">重置修復</button></div>';
+            }
+            return false;
+        };
+    </script>
+
+    <!-- 2. Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: { primary: '#D4B5B0', secondary: '#F9F7F5', textMain: '#5D5550', textSub: '#8A7F79' },
+                    animation: { 'fade-in': 'fadeIn 0.5s ease-out', 'marquee': 'marquee 15s linear infinite' },
+                    keyframes: {
+                        fadeIn: { '0%': { opacity: '0' }, '100%': { opacity: '1' } },
+                        marquee: { '0%': { transform: 'translateX(100%)' }, '100%': { transform: 'translateX(-100%)' } }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- 3. React & Babel -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- 4. Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://unpkg.com/lucide-react/dist/umd/lucide-react.min.js"></script>
+
+    <style>
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+        body { background-color: #FDFBF7; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+        .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+        * { -webkit-tap-highlight-color: transparent; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useCallback } = React;
+
+        // --- 安全圖示元件 (核心防崩潰機制) ---
+        const Icon = ({ name, size = 24, className = "" }) => {
+            try {
+                const LucideIcons = window.lucideReact || window.LucideReact;
+                // 如果圖示庫未載入，回傳 null 避免報錯，讓文字標籤撐住版面
+                if (!LucideIcons) return null;
+                const IconComponent = LucideIcons[name];
+                if (!IconComponent) return null;
+                return <IconComponent size={size} className={className} />;
+            } catch (e) {
+                return null;
+            }
+        };
+
+        // --- 資料安全讀取函式 (防止 JSON 解析錯誤導致白畫面) ---
+        const safeJSONParse = (key, defaultValue) => {
+            try {
+                const saved = localStorage.getItem(key);
+                return saved ? JSON.parse(saved) : defaultValue;
+            } catch (e) {
+                console.warn(`Data corruption detected for ${key}, resetting to default.`);
+                return defaultValue;
+            }
+        };
+
+        // --- 常數設定 ---
+        const PRICES = { '霧眉': 5000, '補色': 3500 };
+        const TERMS_CONTENT = [
+            "患有心臟病、糖尿病、蟹足腫體質、凝血功能不佳、血液傳播疾病、高血壓、甲狀腺等醫療疾病及完美主義者、孕婦、經期期間皆不得操作",
+            "臉部微整形 (須經過半年以上)",
+            "前一週保持正常作息、勿熬夜、飲酒，暫停使用酸類、美白產品，需加強保濕",
+            "每個人臉型、肌肉骨骼都不一定完全對稱，因此沒有100%完全對稱的眉毛，以和諧、自然為主，完美主義者誤入",
+            "預約千萬不要趕時間！！時間充裕才能做出好作品！"
+        ];
+
+        // 預設資料
+        const INITIAL_SLOTS = [
+            { id: 's1', date: '2025-12-20', time: '10:00', status: 'open' },
+            { id: 's2', date: '2025-12-20', time: '13:00', status: 'booked' },
+            { id: 's3', date: '2025-12-21', time: '13:00', status: 'open' },
+        ];
+        const INITIAL_APPTS = [
+            { id: 'a1', name: '王小美', phone: '0912345678', service: '霧眉', date: '2025-12-20', time: '13:00', status: 'pending', price: 5000, notes: '皮膚較敏感', adminNotes: 'VIP客人', gender: '女', birthday: '1995-05-20', experience: '無', createdAt: '2025-12-10T10:00:00' }
+        ];
+        const INITIAL_SETTINGS = {
+            announcement: '12月活動：新客體驗價85折！',
+            adminPassword: 'YiYi2025'
+        };
+
+        // --- 輔助函式 ---
+        const calculateAge = (birthday) => {
+            if (!birthday) return '';
+            const ageDifMs = Date.now() - new Date(birthday).getTime();
+            const ageDate = new Date(ageDifMs);
+            return Math.abs(ageDate.getUTCFullYear() - 1970);
+        };
+        const getMinBookingDate = () => {
+            const date = new Date();
+            date.setDate(date.getDate() + 3); 
+            return date.toISOString().split('T')[0];
+        };
+
+        // --- 基礎元件 ---
+        const Button = ({ children, onClick, variant = 'primary', className = '', disabled = false, component = 'button', ...props }) => {
+            const baseStyle = "px-6 py-3 rounded-2xl font-medium transition-all duration-200 active:scale-95 flex items-center justify-center gap-2 cursor-pointer select-none touch-manipulation";
+            const variants = {
+                primary: "bg-[#D4B5B0] text-white shadow-md hover:bg-[#c4a49f] disabled:opacity-50 disabled:cursor-not-allowed",
+                secondary: "bg-white text-[#8A7F79] border border-[#E5E0DD] hover:bg-[#F9F7F5]",
+                outline: "border border-[#D4B5B0] text-[#D4B5B0] bg-white",
+                danger: "bg-red-50 text-red-500 hover:bg-red-100"
+            };
+            const Tag = component;
+            return <Tag onClick={onClick} disabled={disabled} className={`${baseStyle} ${variants[variant]} ${className}`} {...props}>{children}</Tag>;
+        };
+
+        const Card = ({ children, className = '', title, action }) => (
+            <div className={`bg-white rounded-3xl shadow-sm border border-[#F5F0EB] p-6 ${className}`}>
+                {(title || action) && <div className="flex justify-between items-center mb-4">{title && <h3 className="text-lg font-bold text-[#5D5550]">{title}</h3>}{action}</div>}
+                {children}
+            </div>
+        );
+
+        const Input = ({ label, type = "text", value, onChange, placeholder, required }) => (
+            <div className="mb-4">
+                {label && <label className="block text-sm font-medium text-[#8A7F79] mb-1.5 ml-1">{label} {required && <span className="text-[#D4B5B0]">*</span>}</label>}
+                <input type={type} value={value} onChange={onChange} placeholder={placeholder} className="w-full bg-[#FDFBF7] border border-[#EBE5E0] text-[#5D5550] rounded-2xl px-4 py-3 focus:outline-none focus:ring-2 focus:ring-[#D4B5B0]/50" />
+            </div>
+        );
+
+        const Modal = ({ isOpen, onClose, children }) => {
+            if (!isOpen) return null;
+            return (
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm animate-fade-in">
+                    <div className="bg-white rounded-3xl shadow-xl w-full max-w-md overflow-hidden animate-slide-up max-h-[90vh] overflow-y-auto">
+                        {children}
+                    </div>
+                </div>
+            );
+        };
+
+        const NavBtn = ({ iconName, label, active, onClick }) => (
+            <button onClick={onClick} className={`flex flex-col items-center gap-1 w-16 transition-colors ${active ? 'text-[#D4B5B0]' : 'text-[#CDC6C0]'}`}>
+                <Icon name={iconName} className={active ? 'fill-current' : ''} size={24} />
+                <span>{label}</span>
+            </button>
+        );
+
+        // --- 業務元件 ---
+
+        // 1. 預約視圖
+        const BookingView = ({ onBack, slots, appointments, onBook }) => {
+            const [step, setStep] = useState('terms');
+            const [agreed, setAgreed] = useState(false);
+            const [showSuccess, setShowSuccess] = useState(false);
+            const [form, setForm] = useState({ service: '霧眉', name: '', gender: '女', birthday: '', phone: '', experience: '無', notes: '', selectedDate: '', selectedSlotId: null, selectedTime: '' });
+
+            const minDate = getMinBookingDate();
+            // 安全防護：確保 slots 是陣列
+            const safeSlots = Array.isArray(slots) ? slots : [];
+            const availableDates = [...new Set(safeSlots.filter(s => s.date >= minDate).sort((a,b) => a.date.localeCompare(b.date)).map(s => s.date))];
+            const daySlots = safeSlots.filter(s => s.date === form.selectedDate).sort((a,b) => a.time.localeCompare(b.time));
+            const safeAppts = Array.isArray(appointments) ? appointments : [];
+            const isSlotBooked = (date, time) => safeAppts.some(a => a.date === date && a.time === time && a.status !== 'cancelled');
+
+            const handleSubmit = () => {
+                if (!form.selectedSlotId || !form.name || !form.phone || !form.birthday) return alert("請填寫完整資料並選擇時段");
+                onBook({ ...form, price: PRICES[form.service] || 0 });
+                setShowSuccess(true);
+            };
+
+            if (showSuccess) {
+                return (
+                    <div className="fixed inset-0 z-50 bg-white flex flex-col items-center justify-center p-6 animate-fade-in">
+                        <div className="w-20 h-20 bg-green-100 rounded-full flex items-center justify-center mb-6 animate-bounce"><Icon name="CheckCircle" className="w-10 h-10 text-green-500" /></div>
+                        <h2 className="text-2xl font-bold text-[#5D5550] mb-2">預約已送出！</h2>
+                        <p className="text-[#8A7F79] text-center mb-8">謝謝您的預約<br/>請等待管理員確認，我們將盡快聯繫您。</p>
+                        <Button onClick={onBack} className="w-full max-w-xs">回到首頁</Button>
+                    </div>
+                );
+            }
+
+            if (step === 'terms') {
+                return (
+                    <div className="min-h-screen bg-[#FDFBF7] p-6 flex flex-col">
+                        <div className="flex-1 max-w-lg mx-auto w-full">
+                            <button onClick={onBack} className="mb-4 text-[#8A7F79] flex items-center gap-1"><Icon name="ChevronLeft" size={20}/> 返回</button>
+                            <div className="bg-white p-8 rounded-3xl shadow-sm border border-[#F5F0EB] mb-6">
+                                <div className="text-center mb-6">
+                                    <h2 className="text-2xl font-serif text-[#5D5550] mb-1">預約須知</h2>
+                                    <div className="text-xs text-[#D4B5B0] tracking-widest uppercase">APPOINTMENT INSTRUCTIONS</div>
+                                    <div className="w-10 h-1 bg-[#D4B5B0] mx-auto mt-4 rounded-full"></div>
+                                </div>
+                                <div className="space-y-4 text-sm text-[#5D5550] leading-relaxed max-h-[50vh] overflow-y-auto pr-2 custom-scrollbar">
+                                    {TERMS_CONTENT.map((term, idx) => <div key={idx} className="flex gap-3"><span className="text-[#D4B5B0] font-bold">•</span><span>{term}</span></div>)}
+                                </div>
+                            </div>
+                            <div className="bg-white p-4 rounded-2xl border border-[#F5F0EB] flex items-center gap-3 mb-6 cursor-pointer" onClick={() => setAgreed(!agreed)}>
+                                <div className={`w-6 h-6 rounded-full border-2 flex items-center justify-center transition-colors ${agreed ? 'border-[#D4B5B0] bg-[#D4B5B0]' : 'border-[#CDC6C0]'}`}>{agreed && <Icon name="CheckCircle" size={16} className="text-white" />}</div>
+                                <span className="text-[#5D5550] font-medium select-none">我已詳閱並同意以上預約須知</span>
+                            </div>
+                            <Button onClick={() => setStep('form')} disabled={!agreed} className="w-full">下一步：填寫資料</Button>
+                        </div>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="px-4 pb-24 pt-4 max-w-lg mx-auto animate-fade-in min-h-screen">
+                    <div className="flex items-center mb-6">
+                        <button onClick={() => setStep('terms')} className="p-2 -ml-2 text-[#8A7F79]"><Icon name="ChevronLeft" /></button>
+                        <h2 className="text-xl font-bold text-[#5D5550] ml-2">線上預約</h2>
+                    </div>
+                    <Card className="mb-6" title="選擇服務">
+                        <div className="grid grid-cols-2 gap-3">
+                            {Object.keys(PRICES).map(svc => (
+                                <button key={svc} onClick={() => setForm({...form, service: svc})} className={`p-4 rounded-2xl border transition-all text-left ${form.service === svc ? 'border-[#D4B5B0] bg-[#FFF5F5] ring-1 ring-[#D4B5B0]' : 'border-[#E5E0DD] bg-[#FDFBF7]'}`}>
+                                    <div className="font-bold text-[#5D5550] text-center text-lg">{svc}</div>
+                                </button>
+                            ))}
+                        </div>
+                    </Card>
+                    <Card className="mb-6" title="選擇預約時段">
+                        <div className="text-xs text-[#8A7F79] mb-3 flex items-center gap-1"><Icon name="AlertCircle" size={12}/> 僅開放 3 天後的預約時段</div>
+                        <div className="flex gap-2 overflow-x-auto pb-4 no-scrollbar">
+                            {availableDates.length > 0 ? availableDates.map(date => (
+                                <button key={date} onClick={() => setForm({...form, selectedDate: date, selectedSlotId: null})} className={`flex-shrink-0 px-4 py-3 rounded-2xl border transition-all flex flex-col items-center min-w-[70px] ${form.selectedDate === date ? 'bg-[#5D5550] text-white border-[#5D5550] shadow-lg' : 'bg-white border-[#E5E0DD]'}`}>
+                                    <div className="text-xs opacity-70 mb-1">{new Date(date).toLocaleDateString('zh-TW', {weekday: 'short'})}</div>
+                                    <div className="font-bold text-lg">{new Date(date).getDate()}</div>
+                                </button>
+                            )) : <div className="text-sm text-[#CDC6C0] py-4 w-full text-center bg-[#F9F7F5] rounded-xl">目前無可預約時段</div>}
+                        </div>
+                        {form.selectedDate && (
+                            <div className="grid grid-cols-3 gap-3 mt-2">
+                                {daySlots.map(slot => {
+                                    const booked = isSlotBooked(slot.date, slot.time);
+                                    return <button key={slot.id} disabled={booked} onClick={() => setForm({...form, selectedSlotId: slot.id, selectedTime: slot.time})} className={`py-3 rounded-xl text-sm font-medium transition-all ${booked ? 'bg-gray-100 text-gray-300 cursor-not-allowed' : form.selectedSlotId === slot.id ? 'bg-[#D4B5B0] text-white shadow-md' : 'bg-[#FDFBF7] border border-[#E5E0DD]'}`}>{slot.time}</button>;
+                                })}
+                            </div>
+                        )}
+                    </Card>
+                    <Card className="mb-6" title="基本資料">
+                        <Input label="姓名" value={form.name} onChange={e => setForm({...form, name: e.target.value})} placeholder="真實姓名" required />
+                        <Input label="電話" type="tel" value={form.phone} onChange={e => setForm({...form, phone: e.target.value})} placeholder="09xx-xxx-xxx" required />
+                        <div className="grid grid-cols-2 gap-4 mb-4">
+                            <div><label className="block text-sm font-medium text-[#8A7F79] mb-1.5 ml-1">性別 *</label><select className="w-full p-3 bg-[#FDFBF7] rounded-2xl border border-[#EBE5E0] text-[#5D5550]" value={form.gender} onChange={e => setForm({...form, gender: e.target.value})}><option value="女">女</option><option value="男">男</option></select></div>
+                            <div><label className="block text-sm font-medium text-[#8A7F79] mb-1.5 ml-1">紋繡經驗</label><select className="w-full p-3 bg-[#FDFBF7] rounded-2xl border border-[#EBE5E0] text-[#5D5550]" value={form.experience} onChange={e => setForm({...form, experience: e.target.value})}><option value="無">無</option><option value="有">有</option></select></div>
+                        </div>
+                        <Input label="生日" type="date" value={form.birthday} onChange={e => setForm({...form, birthday: e.target.value})} required />
+                        <div><label className="block text-sm font-medium text-[#8A7F79] mb-1.5 ml-1">備註及注意事項</label><textarea rows={3} className="w-full p-3 bg-[#FDFBF7] rounded-2xl border border-[#EBE5E0] text-[#5D5550]" placeholder="過敏史、特殊狀況..." value={form.notes} onChange={e => setForm({...form, notes: e.target.value})} /></div>
+                    </Card>
+                    <div className="fixed bottom-0 left-0 right-0 p-4 bg-white/80 backdrop-blur-md border-t border-[#F5F0EB] z-10"><div className="max-w-lg mx-auto"><Button onClick={handleSubmit} className="w-full">確認預約</Button></div></div>
+                </div>
+            );
+        };
+
+        // 2. 查詢預約視圖 (含返回按鈕)
+        const CheckStatusView = ({ onBack, appointments }) => {
+            const [searchPhone, setSearchPhone] = useState('');
+            const [results, setResults] = useState(null);
+            
+            // 安全防護：確保 appointments 是陣列
+            const safeAppts = Array.isArray(appointments) ? appointments : [];
+
+            const handleSearch = () => {
+                if (!searchPhone) return;
+                const found = safeAppts.filter(a => (a.phone || '').includes(searchPhone));
+                setResults(found);
+            };
+            return (
+                <div className="px-4 pb-20 max-w-lg mx-auto pt-4 animate-fade-in min-h-screen flex flex-col">
+                    <div className="flex items-center mb-6"><button onClick={onBack} className="p-2 -ml-2 text-[#8A7F79]"><Icon name="ChevronLeft" /></button><h2 className="text-xl font-bold text-[#5D5550] ml-2">查詢預約</h2></div>
+                    <Card className="mb-6"><Input label="輸入電話號碼" value={searchPhone} onChange={e => setSearchPhone(e.target.value)} placeholder="09xxxxxxxx" /><Button onClick={handleSearch} className="w-full">查詢紀錄</Button></Card>
+                    <div className="flex-1">
+                        {results && <div className="space-y-4">{results.length === 0 ? <div className="text-center text-gray-400 py-8 bg-[#F9F7F5] rounded-3xl">查無此電話的預約資料</div> : results.map(appt => (
+                            <div key={appt.id} className="bg-white p-5 rounded-3xl shadow-sm border border-[#F5F0EB] relative overflow-hidden">
+                                <div className={`absolute left-0 top-0 bottom-0 w-1.5 ${appt.status === 'confirmed' ? 'bg-green-400' : appt.status === 'cancelled' ? 'bg-gray-300' : 'bg-yellow-400'}`} />
+                                <div className="flex justify-between items-start mb-3 pl-2">
+                                    <div><div className="font-bold text-lg text-[#5D5550]">{appt.service}</div><div className="text-xs text-[#8A7F79]">{new Date(appt.createdAt).toLocaleDateString()} 申請</div></div>
+                                    <span className={`px-3 py-1 rounded-full text-xs font-bold ${appt.status==='pending'?'bg-yellow-50 text-yellow-600':appt.status==='confirmed'?'bg-green-50 text-green-600':'bg-gray-100 text-gray-500'}`}>{appt.status==='pending'?'待審核':appt.status==='confirmed'?'預約成功':appt.status}</span>
+                                </div>
+                                <div className="pl-2 space-y-1 text-sm text-[#5D5550]">
+                                    <div className="flex items-center gap-2"><Icon name="Calendar" size={14} className="text-[#D4B5B0]"/> {appt.date}</div>
+                                    <div className="flex items-center gap-2"><Icon name="Clock" size={14} className="text-[#D4B5B0]"/> {appt.time} (3小時)</div>
+                                    <div className="flex items-center gap-2"><Icon name="User" size={14} className="text-[#D4B5B0]"/> {appt.name}</div>
+                                </div>
+                                {appt.status === 'pending' && <div className="mt-3 pl-2 text-xs text-yellow-600 bg-yellow-50 p-2 rounded-lg"><Icon name="AlertCircle" size={12} className="inline mr-1"/>已收到您的預約申請，請耐心等待管理員確認。</div>}
+                            </div>
+                        ))}</div>}
+                    </div>
+                    {/* 返回主頁按鈕 */}
+                    <div className="mt-8 mb-4">
+                        <Button variant="secondary" onClick={onBack} className="w-full">返回首頁</Button>
+                    </div>
+                </div>
+            );
+        };
+
+        // 3. 後台卡片
+        const AdminApptCard = ({ appt, expanded, onExpand, onUpdate, onSaveNote, noteInput, setNoteInput, priceInput, setPriceInput, history }) => {
+            const handleCopy = (e) => {
+                e.stopPropagation();
+                const statusMsg = appt.status === 'confirmed' ? '已確認' : '已收到申請';
+                const msg = `Hi ${appt.name}，您好！\n我們${statusMsg}您在 ${appt.date} ${appt.time} 的「${appt.service}」預約。\n地點：YiYi Studio\n請準時出席，謝謝！`;
+                navigator.clipboard.writeText(msg);
+                alert("已複製回覆訊息！");
+            };
+            return (
+                <div className={`bg-white rounded-2xl border border-[#F5F0EB] shadow-sm overflow-hidden transition-all ${expanded ? 'ring-2 ring-[#D4B5B0]/30' : ''}`}>
+                    <div className="p-4 flex justify-between items-start cursor-pointer" onClick={onExpand}>
+                        <div><div className="flex items-center gap-2 mb-1"><span className="font-bold text-[#5D5550] text-lg">{appt.name}</span><span className="text-xs text-[#8A7F79] bg-[#F9F7F5] px-1.5 py-0.5 rounded">{calculateAge(appt.birthday)}歲</span><span className="text-xs text-[#D4B5B0] border border-[#D4B5B0] px-1.5 py-0.5 rounded">{appt.service}</span></div><div className="text-sm text-[#8A7F79]">{appt.date} {appt.time}</div></div>
+                        <div className="text-right"><div className={`inline-block px-2 py-1 rounded text-xs font-bold mb-1 ${appt.status==='pending'?'bg-yellow-100 text-yellow-600':appt.status==='confirmed'?'bg-green-100 text-green-600':'bg-gray-100'}`}>{appt.status==='pending'?'待審':appt.status}</div><div className="text-sm font-bold text-[#5D5550]">${parseInt(appt.price || 0).toLocaleString()}</div></div>
+                    </div>
+                    {expanded && (
+                        <div className="bg-[#FDFBF7] px-4 py-4 border-t border-[#F5F0EB]">
+                            <div className="flex justify-end mb-4"><button onClick={handleCopy} className="text-xs flex items-center gap-1 bg-white border border-[#EBE5E0] px-3 py-1.5 rounded-full text-[#5D5550] hover:bg-[#F0EAE6]"><Icon name="Copy" size={12} /> 複製回覆訊息</button></div>
+                            <div className="grid grid-cols-2 gap-y-2 gap-x-4 text-sm text-[#5D5550] mb-4"><div><span className="text-[#8A7F79]">電話：</span>{appt.phone}</div><div><span className="text-[#8A7F79]">性別：</span>{appt.gender}</div><div><span className="text-[#8A7F79]">經驗：</span>{appt.experience}</div><div><span className="text-[#8A7F79]">生日：</span>{appt.birthday}</div></div>
+                            <div className="mb-4 bg-white p-3 rounded-xl border border-[#EBE5E0]"><div className="text-xs text-[#8A7F79] mb-1">顧客備註</div><div className="text-sm text-[#5D5550]">{appt.notes || "無"}</div></div>
+                            <div className="grid grid-cols-2 gap-4 mb-4">
+                                <div><label className="text-xs text-[#D4B5B0] font-bold mb-1 block">消費金額</label><div className="relative"><Icon name="DollarSign" size={14} className="absolute left-2 top-1/2 -translate-y-1/2 text-[#CDC6C0]" /><input type="number" className="w-full pl-6 pr-2 py-2 text-sm border rounded-lg focus:outline-none focus:border-[#D4B5B0]" value={priceInput} onChange={e => setPriceInput(e.target.value)} onBlur={() => onUpdate(appt.id, null, { price: priceInput })} /></div></div>
+                                <div><label className="text-xs text-[#D4B5B0] font-bold mb-1 block">內部備註</label><input className="w-full px-2 py-2 text-sm border rounded-lg focus:outline-none focus:border-[#D4B5B0]" value={noteInput} onChange={e => setNoteInput(e.target.value)} onBlur={() => onSaveNote(appt.id, noteInput)} placeholder="色號、膚況..." /></div>
+                            </div>
+                            {history.length > 0 && <div className="mb-4"><div className="text-xs text-[#8A7F79] mb-2 flex items-center gap-1"><Icon name="History" size={12}/> 歷史紀錄</div><div className="space-y-1">{history.map(h => <div key={h.id} className="text-xs bg-white px-2 py-1 rounded border border-[#EBE5E0] flex justify-between"><span>{h.date} {h.service}</span><span className={h.status==='completed'?'text-blue-500':'text-gray-400'}>{h.status}</span></div>)}</div></div>}
+                            <div className="flex gap-2 pt-2 border-t border-[#EBE5E0]/50">
+                                {appt.status==='pending' && <><Button className="flex-1 py-2 text-xs bg-green-500 hover:bg-green-600 shadow-none" onClick={()=>onUpdate(appt.id, 'confirmed')}><Icon name="CheckCircle" size={14}/> 核准</Button><Button className="flex-1 py-2 text-xs bg-gray-100 text-gray-500 hover:bg-gray-200 shadow-none" onClick={()=>onUpdate(appt.id, 'cancelled')}><Icon name="XCircle" size={14}/> 拒絕</Button></>}
+                                {appt.status==='confirmed' && <Button className="flex-1 py-2 text-xs bg-blue-500 hover:bg-blue-600 shadow-none" onClick={()=>onUpdate(appt.id, 'completed')}>標記完成</Button>}
+                                {appt.status!=='pending' && <Button className="flex-1 py-2 text-xs bg-white border border-gray-200 text-gray-400 hover:bg-gray-50 shadow-none" onClick={()=>onUpdate(appt.id, 'cancelled')}>取消訂單</Button>}
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        // 4. 手動預約
+        const ManualBookingForm = ({ slots, onClose, onAdd }) => {
+            const [form, setForm] = useState({ service: '霧眉', name: '', phone: '', date: '', time: '', price: 5000 });
+            // 安全防護
+            const safeSlots = Array.isArray(slots) ? slots : [];
+            const availableSlots = safeSlots.filter(s => s.date === form.date && s.status === 'open');
+            return (
+                <div className="space-y-3">
+                    <div className="flex gap-2"><div className="flex-1"><label className="text-xs text-[#8A7F79]">姓名</label><input className="w-full bg-[#F9F7F5] border p-2 rounded-lg" value={form.name} onChange={e=>setForm({...form,name:e.target.value})}/></div><div className="flex-1"><label className="text-xs text-[#8A7F79]">電話</label><input className="w-full bg-[#F9F7F5] border p-2 rounded-lg" value={form.phone} onChange={e=>setForm({...form,phone:e.target.value})}/></div></div>
+                    <div className="flex gap-2"><div className="flex-1"><label className="text-xs text-[#8A7F79]">服務</label><select className="w-full bg-[#F9F7F5] border p-2 rounded-lg" value={form.service} onChange={e=>{setForm({...form, service: e.target.value, price: PRICES[e.target.value]});}}><option value="霧眉">霧眉</option><option value="補色">補色</option></select></div><div className="flex-1"><label className="text-xs text-[#8A7F79]">金額</label><input type="number" className="w-full bg-[#F9F7F5] border p-2 rounded-lg" value={form.price} onChange={e=>setForm({...form,price:e.target.value})}/></div></div>
+                    <div><label className="text-xs text-[#8A7F79]">日期</label><input type="date" className="w-full bg-[#F9F7F5] border p-2 rounded-lg" value={form.date} onChange={e=>setForm({...form,date:e.target.value})}/></div>
+                    <div><label className="text-xs text-[#8A7F79]">時段</label><select className="w-full bg-[#F9F7F5] border p-2 rounded-lg" value={form.time} onChange={e=>setForm({...form,time:e.target.value})}><option value="">請選擇</option>{availableSlots.map(s => <option key={s.id} value={s.time}>{s.time}</option>)}<option value="manual">手動輸入(強制插入)</option></select>{form.time === 'manual' && <input type="time" className="w-full mt-2 bg-[#F9F7F5] border p-2 rounded-lg" onChange={e=>setForm({...form,time:e.target.value})}/>}</div>
+                    <Button className="w-full mt-2" onClick={() => { onAdd(form); onClose(); }}>新增並確認</Button>
+                </div>
+            );
+        };
+
+        // 5. 後台主控板
+        const AdminDashboard = ({ slots, appointments, onUpdateAppt, onDeleteSlot, onAddSlots, onLogout, onSaveAdminNote, onAddCustomerAppt, settings, onUpdateSettings, onRestore }) => {
+            const [tab, setTab] = useState('dashboard');
+            const [batchForm, setBatchForm] = useState({ start: '', end: '', startTime: '10:00', endTime: '19:00' });
+            const [calendarDate, setCalendarDate] = useState(new Date().toISOString().split('T')[0]);
+            const [searchTerm, setSearchTerm] = useState('');
+            const [expandedAppt, setExpandedAppt] = useState(null);
+            const [adminNoteInput, setAdminNoteInput] = useState('');
+            const [priceInput, setPriceInput] = useState(0);
+            const [showAddModal, setShowAddModal] = useState(false);
+            const [pwdForm, setPwdForm] = useState({ old: '', new: '', confirm: '' });
+
+            // 安全防護
+            const safeAppts = Array.isArray(appointments) ? appointments : [];
+            const safeSlots = Array.isArray(slots) ? slots : [];
+
+            const pendingCount = safeAppts.filter(a => a.status === 'pending').length;
+            const today = new Date().toISOString().split('T')[0];
+            const todayCount = safeAppts.filter(a => a.date === today && a.status !== 'cancelled').length;
+            const thisMonth = new Date().toISOString().slice(0, 7);
+            const monthlyRevenue = safeAppts.filter(a => a.date.startsWith(thisMonth) && a.status === 'confirmed' || a.status === 'completed').reduce((sum, curr) => sum + (parseInt(curr.price) || 0), 0);
+            const filteredAppts = safeAppts.filter(a => (a.name || '').includes(searchTerm) || (a.phone || '').includes(searchTerm) || (tab === 'dashboard' && a.date === calendarDate)).sort((a,b) => b.date.localeCompare(a.date));
+
+            const getCalendarDays = () => {
+                const year = new Date(calendarDate).getFullYear();
+                const month = new Date(calendarDate).getMonth();
+                const lastDay = new Date(year, month + 1, 0);
+                const days = [];
+                for (let d = 1; d <= lastDay.getDate(); d++) {
+                    const dateStr = `${year}-${String(month+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+                    const count = safeAppts.filter(a => a.date === dateStr && a.status !== 'cancelled').length;
+                    days.push({ day: d, date: dateStr, count });
+                }
+                return days;
+            };
+
+            const handleChangePassword = () => {
+                if(pwdForm.old !== settings.adminPassword) return alert("舊密碼錯誤");
+                if(pwdForm.new !== pwdForm.confirm) return alert("新密碼與確認密碼不符");
+                if(pwdForm.new.length < 4) return alert("密碼請至少設定4位數");
+                onUpdateSettings({...settings, adminPassword: pwdForm.new});
+                setPwdForm({ old: '', new: '', confirm: '' });
+                alert("密碼修改成功！下次登入請使用新密碼。");
+            };
+
+            const handleBackup = () => {
+                const data = { appointments: safeAppts, slots: safeSlots, settings, backupDate: new Date().toISOString(), version: '2.0' };
+                const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a'); a.href = url; a.download = `yiyi-backup-${new Date().toISOString().split('T')[0]}.json`;
+                document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
+            };
+
+            const handleRestoreFile = (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    try {
+                        const data = JSON.parse(event.target.result);
+                        if (data.appointments && data.slots) { if(confirm('警告：確定要還原此備份嗎？這將覆蓋目前的資料！')) onRestore(data); } else { alert('檔案格式錯誤，找不到預約資料。'); }
+                    } catch (err) { alert('讀取檔案失敗，請確認檔案是否正確。'); }
+                };
+                reader.readAsText(file);
+            };
+
+            return (
+                <div className="min-h-screen bg-[#F9F7F5] pb-24">
+                    <div className="bg-white px-6 py-4 shadow-sm flex justify-between items-center sticky top-0 z-20"><h2 className="text-lg font-bold text-[#5D5550]">YiYi 管理後台</h2><button onClick={onLogout} className="text-[#8A7F79] hover:text-[#D4B5B0]"><Icon name="LogOut" size={20}/></button></div>
+                    <div className="p-4 max-w-lg mx-auto">
+                        {tab === 'dashboard' && (
+                            <div className="space-y-4 animate-fade-in">
+                                <div className="grid grid-cols-3 gap-3">
+                                    <div className="bg-[#D4B5B0] text-white p-3 rounded-2xl shadow-sm text-center"><div className="text-xs opacity-80 mb-1">今日預約</div><div className="text-2xl font-bold">{todayCount}</div></div>
+                                    <div className="bg-white text-[#5D5550] p-3 rounded-2xl shadow-sm text-center border border-[#EBE5E0]"><div className="text-xs text-[#8A7F79] mb-1">待審核</div><div className="text-2xl font-bold text-yellow-500">{pendingCount}</div></div>
+                                    <div className="bg-white text-[#5D5550] p-3 rounded-2xl shadow-sm text-center border border-[#EBE5E0]"><div className="text-xs text-[#8A7F79] mb-1">本月營收</div><div className="text-lg font-bold truncate">${monthlyRevenue.toLocaleString()}</div></div>
+                                </div>
+                                <Card className="p-4">
+                                    <div className="flex justify-between items-center mb-4"><h3 className="font-bold text-[#5D5550]">{calendarDate.slice(0,7)}</h3><input type="month" value={calendarDate.slice(0,7)} onChange={e => setCalendarDate(e.target.value + '-01')} className="text-xs border rounded p-1" /></div>
+                                    <div className="grid grid-cols-7 gap-1 text-center mb-2">{['日','一','二','三','四','五','六'].map(d=><div key={d} className="text-xs text-[#8A7F79]">{d}</div>)}</div>
+                                    <div className="grid grid-cols-7 gap-1">{getCalendarDays().map(day => <button key={day.date} onClick={() => setCalendarDate(day.date)} className={`h-9 rounded-lg flex flex-col items-center justify-center relative ${calendarDate === day.date ? 'bg-[#5D5550] text-white' : 'hover:bg-[#F0EAE6] text-[#5D5550]'}`}><span className="text-sm font-medium">{day.day}</span>{day.count > 0 && <span className={`w-1.5 h-1.5 rounded-full absolute bottom-1 ${calendarDate === day.date ? 'bg-white' : 'bg-[#D4B5B0]'}`}></span>}</button>)}</div>
+                                </Card>
+                                <h3 className="text-sm font-bold text-[#8A7F79] ml-1 mt-6">{calendarDate} 的行程</h3>
+                                <div className="space-y-3">{filteredAppts.length === 0 ? <div className="text-center text-[#CDC6C0] py-8 bg-white rounded-2xl border border-dashed border-[#E5E0DD]">本日無預約</div> : filteredAppts.map(appt => <AdminApptCard key={appt.id} appt={appt} expanded={expandedAppt === appt.id} onExpand={() => { setExpandedAppt(expandedAppt === appt.id ? null : appt.id); setAdminNoteInput(appt.adminNotes || ''); setPriceInput(appt.price || 0); }} onUpdate={onUpdateAppt} onSaveNote={onSaveAdminNote} noteInput={adminNoteInput} setNoteInput={setAdminNoteInput} priceInput={priceInput} setPriceInput={setPriceInput} history={safeAppts.filter(a => a.phone === appt.phone && a.id !== appt.id)} />)}</div>
+                            </div>
+                        )}
+                        {tab === 'customers' && (
+                            <div className="animate-fade-in">
+                                <div className="flex gap-2 mb-4"><div className="relative flex-1"><Icon name="Search" className="absolute left-3 top-1/2 -translate-y-1/2 text-[#CDC6C0]" size={18}/><input className="w-full bg-white border border-[#EBE5E0] pl-10 pr-4 py-3 rounded-2xl focus:outline-none focus:ring-1 focus:ring-[#D4B5B0]" placeholder="搜尋姓名或電話" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} /></div><Button className="px-4" onClick={() => setShowAddModal(true)}><Icon name="Plus" size={20}/></Button></div>
+                                <div className="space-y-3">{filteredAppts.map(appt => <AdminApptCard key={appt.id} appt={appt} expanded={expandedAppt === appt.id} onExpand={() => { setExpandedAppt(expandedAppt === appt.id ? null : appt.id); setAdminNoteInput(appt.adminNotes || ''); setPriceInput(appt.price || 0); }} onUpdate={onUpdateAppt} onSaveNote={onSaveAdminNote} noteInput={adminNoteInput} setNoteInput={setAdminNoteInput} priceInput={priceInput} setPriceInput={setPriceInput} history={safeAppts.filter(a => a.phone === appt.phone && a.id !== appt.id)} />)}</div>
+                            </div>
+                        )}
+                        {tab === 'slots' && (
+                            <div className="animate-fade-in">
+                                <Card className="mb-6" title="批量建立時段">
+                                    <div className="flex gap-2 mb-2"><div className="flex-1"><label className="text-xs text-[#8A7F79]">開始</label><input type="date" className="w-full bg-[#FDFBF7] p-2 rounded-xl border border-[#EBE5E0]" value={batchForm.start} onChange={e => setBatchForm({...batchForm, start: e.target.value})} /></div><div className="flex-1"><label className="text-xs text-[#8A7F79]">結束</label><input type="date" className="w-full bg-[#FDFBF7] p-2 rounded-xl border border-[#EBE5E0]" value={batchForm.end} onChange={e => setBatchForm({...batchForm, end: e.target.value})} /></div></div>
+                                    <div className="flex gap-2 mb-4"><div className="flex-1"><label className="text-xs text-[#8A7F79]">每日開始</label><select className="w-full bg-[#FDFBF7] p-2 rounded-xl border border-[#EBE5E0]" value={batchForm.startTime} onChange={e => setBatchForm({...batchForm, startTime: e.target.value})}>{Array.from({length:10},(_,i)=>i+9).map(h=><option key={h} value={`${h}:00`}>{h}:00</option>)}</select></div><div className="flex-1"><label className="text-xs text-[#8A7F79]">每日結束</label><select className="w-full bg-[#FDFBF7] p-2 rounded-xl border border-[#EBE5E0]" value={batchForm.endTime} onChange={e => setBatchForm({...batchForm, endTime: e.target.value})}>{Array.from({length:10},(_,i)=>i+12).map(h=><option key={h} value={`${h}:00`}>{h}:00</option>)}</select></div></div>
+                                    <Button onClick={() => onAddSlots(batchForm)} className="w-full py-2 text-sm">生成時段</Button>
+                                </Card>
+                                <div className="space-y-2">{safeSlots.filter(s=>s.date >= new Date().toISOString().split('T')[0]).sort((a,b)=>a.date.localeCompare(b.date)).map(slot => {
+                                    const isBooked = safeAppts.some(a=>a.date===slot.date && a.time===slot.time && a.status!=='cancelled');
+                                    return <div key={slot.id} className="bg-white p-3 rounded-xl flex justify-between items-center border border-[#F5F0EB]"><div className="flex items-center gap-3"><div className="bg-[#F9F7F5] px-2 py-1 rounded-lg text-xs font-bold text-[#8A7F79] text-center w-14"><div>{slot.date.slice(5)}</div></div><div className="font-bold text-[#5D5550]">{slot.time}</div>{isBooked ? <span className="text-xs bg-red-50 text-red-500 px-2 rounded-md">已滿</span> : <span className="text-xs bg-green-50 text-green-500 px-2 rounded-md">空閒</span>}</div>{!isBooked && <button onClick={()=>onDeleteSlot(slot.id)} className="text-[#CDC6C0] hover:text-red-400 p-2"><Icon name="Trash2" size={18}/></button>}</div>
+                                })}</div>
+                            </div>
+                        )}
+                        {tab === 'settings' && (
+                            <div className="animate-fade-in space-y-6">
+                                <Card title="系統公告設定"><div className="mb-4"><label className="text-xs text-[#8A7F79] mb-1 block">首頁跑馬燈內容</label><textarea className="w-full bg-[#FDFBF7] border border-[#EBE5E0] rounded-xl p-3 text-sm focus:outline-none focus:ring-1 focus:ring-[#D4B5B0]" rows={3} value={settings.announcement} onChange={(e) => onUpdateSettings({...settings, announcement: e.target.value})} /></div><Button onClick={() => alert("公告已更新")} className="w-full py-2 text-sm"><Icon name="Save" size={16}/> 儲存公告</Button></Card>
+                                <Card title="修改管理員密碼">
+                                    <div className="space-y-3 mb-4">
+                                        <input type="password" placeholder="舊密碼" className="w-full bg-[#FDFBF7] border border-[#EBE5E0] rounded-xl px-4 py-2" value={pwdForm.old} onChange={e=>setPwdForm({...pwdForm, old: e.target.value})} />
+                                        <input type="password" placeholder="新密碼" className="w-full bg-[#FDFBF7] border border-[#EBE5E0] rounded-xl px-4 py-2" value={pwdForm.new} onChange={e=>setPwdForm({...pwdForm, new: e.target.value})} />
+                                        <input type="password" placeholder="再次確認新密碼" className="w-full bg-[#FDFBF7] border border-[#EBE5E0] rounded-xl px-4 py-2" value={pwdForm.confirm} onChange={e=>setPwdForm({...pwdForm, confirm: e.target.value})} />
+                                    </div>
+                                    <Button onClick={handleChangePassword} className="w-full py-2 text-sm bg-[#5D5550]"><Icon name="Lock" size={16}/> 更新密碼</Button>
+                                </Card>
+                                <Card title="資料備份與還原"><p className="text-xs text-[#8A7F79] mb-4">為避免資料遺失，建議每週下載一次備份檔保存。</p><div className="space-y-3"><Button onClick={handleBackup} className="w-full py-3 bg-[#5D5550] hover:bg-[#4A4540]"><Icon name="Download" size={16}/> 下載備份檔案 (匯出)</Button><div className="relative"><input type="file" id="restoreFile" accept=".json" onChange={handleRestoreFile} className="hidden" /><Button component="label" htmlFor="restoreFile" variant="outline" className="w-full py-3 cursor-pointer"><Icon name="Upload" size={16}/> 上傳備份還原 (匯入)</Button></div></div></Card>
+                            </div>
+                        )}
+                    </div>
+                    <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-[#F5F0EB] px-6 py-2 flex justify-between text-[10px] text-[#8A7F79] z-20 pb-safe">
+                        <NavBtn iconName="Home" label="總覽" active={tab==='dashboard'} onClick={()=>setTab('dashboard')}/>
+                        <NavBtn iconName="User" label="顧客" active={tab==='customers'} onClick={()=>setTab('customers')}/>
+                        <NavBtn iconName="Clock" label="時段" active={tab==='slots'} onClick={()=>setTab('slots')}/>
+                        <NavBtn iconName="Settings" label="設定" active={tab==='settings'} onClick={()=>setTab('settings')}/>
+                    </div>
+                    <Modal isOpen={showAddModal} onClose={() => setShowAddModal(false)}><div className="p-6"><h3 className="text-lg font-bold text-[#5D5550] mb-4">手動新增預約</h3><ManualBookingForm slots={safeSlots} onClose={() => setShowAddModal(false)} onAdd={onAddCustomerAppt} /></div></Modal>
+                </div>
+            );
+        };
+
+        // 6. 登入頁面
+        const AdminLoginView = ({ onLoginSuccess, currentPassword }) => { 
+            const [pwd, setPwd] = useState(''); 
+            const attemptLogin = () => {
+                if(pwd === currentPassword) {
+                    onLoginSuccess();
+                } else {
+                    alert("密碼錯誤");
+                }
+            };
+            return (
+                <div className="flex flex-col items-center justify-center min-h-screen bg-[#F9F7F5] px-6">
+                    <Card className="w-full max-w-sm text-center">
+                        <h2 className="text-xl font-bold text-[#5D5550] mb-6">YiYi Studio 管理登入</h2>
+                        <Input type="password" value={pwd} onChange={e => setPwd(e.target.value)} placeholder="密碼" />
+                        <Button onClick={attemptLogin} className="w-full mt-2">登入</Button>
+                    </Card>
+                </div>
+            ); 
+        };
+
+        // --- 主程式入口 ---
+        const YiYiStudioApp = () => {
+            const [view, setView] = useState('home');
+            const [isAdminMode, setIsAdminMode] = useState(false);
+            
+            // 安全的初始狀態載入 (防止 JSON 解析失敗)
+            const [settings, setSettings] = useState(() => { 
+                const parsed = safeJSONParse('yiyi_settings', INITIAL_SETTINGS);
+                if(!parsed.adminPassword) parsed.adminPassword = 'YiYi2025';
+                return parsed;
+            });
+            const [slots, setSlots] = useState(() => safeJSONParse('yiyi_slots', INITIAL_SLOTS));
+            const [appointments, setAppointments] = useState(() => safeJSONParse('yiyi_appts', INITIAL_APPTS));
+
+            // 資料自動存檔
+            useEffect(() => {
+                localStorage.setItem('yiyi_slots', JSON.stringify(slots));
+                localStorage.setItem('yiyi_appts', JSON.stringify(appointments));
+                localStorage.setItem('yiyi_settings', JSON.stringify(settings));
+            }, [slots, appointments, settings]);
+
+            // 檢查網址 (Magic Link)
+            useEffect(() => {
+                const params = new URLSearchParams(window.location.search);
+                if (params.get('portal') === 'boss') { setIsAdminMode(true); setView('admin_login'); }
+            }, []);
+
+            const handleBook = (formData) => setAppointments(prev => [...prev, { ...formData, id: Date.now().toString(), status: 'pending', createdAt: new Date().toISOString() }]);
+            const handleAdminUpdateAppt = (id, status, extraData = {}) => setAppointments(prev => prev.map(a => a.id === id ? { ...a, ...(status && {status}), ...extraData } : a));
+            const handleAdminSaveNote = (id, note) => setAppointments(prev => prev.map(a => a.id === id ? { ...a, adminNotes: note } : a));
+            const handleBatchAddSlots = (config) => {
+                const newSlots = []; let current = new Date(config.start); const end = new Date(config.end);
+                while(current <= end) {
+                    const dateStr = current.toISOString().split('T')[0]; let h = parseInt(config.startTime.split(':')[0]); const endH = parseInt(config.endTime.split(':')[0]);
+                    while(h + 3 <= endH + 1) { const timeStr = `${h.toString().padStart(2,'0')}:00`; if(!slots.find(s=>s.date === dateStr && s.time === timeStr)) { newSlots.push({ id: Math.random().toString(), date: dateStr, time: timeStr, status: 'open' }); } h += 3; }
+                    current.setDate(current.getDate()+1);
+                }
+                setSlots(prev => [...prev, ...newSlots]); alert("時段生成完畢");
+            };
+            const handleManualAddAppt = (form) => setAppointments(prev => [...prev, { ...form, id: Date.now().toString(), status: 'confirmed', createdAt: new Date().toISOString(), gender: '女', birthday: '1990-01-01', notes: '手動新增', experience: '無' }]);
+            const handleRestore = (data) => { setSlots(data.slots || []); setAppointments(data.appointments || []); if(data.settings) setSettings(data.settings); alert('資料還原成功！'); };
+            
+            return (
+                <div className="font-sans text-[#5D5550] bg-[#FDFBF7] min-h-screen relative selection:bg-[#D4B5B0] selection:text-white">
+                    {view === 'home' && (
+                        <div className="flex flex-col min-h-screen animate-fade-in relative overflow-hidden">
+                            <div className="bg-[#5D5550] text-[#FDFBF7] text-xs py-2 px-4 overflow-hidden whitespace-nowrap"><div className="animate-marquee inline-block">{settings.announcement}</div></div>
+                            <div className="flex-1 flex flex-col items-center justify-center px-6 text-center pb-20">
+                                <div className="mb-10 p-8 bg-white rounded-full shadow-lg shadow-[#D4B5B0]/10 border border-[#F5F0EB] relative"><span className="text-5xl font-serif text-[#D4B5B0] tracking-tighter">YiYi</span><div className="absolute -bottom-2 left-1/2 -translate-x-1/2 bg-[#5D5550] text-white text-[10px] px-2 py-0.5 rounded-full tracking-widest uppercase">Studio</div></div>
+                                <h1 className="text-3xl font-serif text-[#5D5550] mb-3">YiYi Studio</h1>
+                                <p className="text-[#8A7F79] mb-12 tracking-wide font-light">專屬您的自然美學・霧眉設計</p>
+                                <div className="w-full max-w-sm space-y-4"><Button onClick={() => setView('book')} className="w-full shadow-xl shadow-[#D4B5B0]/20 text-lg py-4 group">線上預約 <Icon name="ChevronRight" size={18} className="group-hover:translate-x-1 transition-transform"/></Button><Button variant="secondary" onClick={() => setView('status')} className="w-full py-4 text-lg">查詢預約</Button></div>
+                            </div>
+                        </div>
+                    )}
+                    {view === 'book' && <BookingView onBack={() => setView('home')} slots={slots} appointments={appointments} onBook={handleBook} />}
+                    {view === 'status' && <CheckStatusView onBack={() => setView('home')} appointments={appointments} />}
+                    {view === 'admin_login' && <AdminLoginView currentPassword={settings.adminPassword} onLoginSuccess={() => setView('admin_dashboard')} />}
+                    {view === 'admin_dashboard' && <AdminDashboard settings={settings} onUpdateSettings={setSettings} slots={slots} appointments={appointments} onUpdateAppt={handleAdminUpdateAppt} onDeleteSlot={(id) => confirm("確定刪除？") && setSlots(prev => prev.filter(s => s.id !== id))} onAddSlots={handleBatchAddSlots} onSaveAdminNote={handleAdminSaveNote} onAddCustomerAppt={handleManualAddAppt} onRestore={handleRestore} onLogout={() => { setIsAdminMode(false); setView('home'); }} />}
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<YiYiStudioApp />);
+    </script>
+</body>
+</html>
+
+
